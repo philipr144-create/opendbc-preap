@@ -187,7 +187,7 @@ class OpenRoadPitchPermission:
       self.sm.update(0)  # explicitly nonblocking; never wait for IPC
       if not self.sm.all_checks(['longitudinalPlan', 'modelV2']):
         return False
-      times = self.sm.rcv_time
+      times = self.sm.recv_time
       now = time.monotonic()
       if any(not math.isfinite(times[n]) or now - times[n] > .5 or now < times[n]
              for n in ('longitudinalPlan', 'modelV2')):

@@ -106,14 +106,16 @@ class SteeringRecovery:
       self.offset = self.x - target
       self.target_first = target
       self.initial_rate = self.v
-      # Small bend corrections end quickly; large mismatches get a longer
-      # blend instead of a large initial kick. This is not an inactive wait.
-      self.duration = max(.35 + abs(self.offset)/150.,
-                          1.875*abs(self.offset)/max_rate,
+      # Size the blend from the active steering rate limit rather than a slow
+      # fixed mismatch slope so low-speed turn unwinds recover cleanly.
+      safe_rate = max(float(max_rate), 1.0)
+      self.duration = max(.25,
+                          1.875*abs(self.offset)/safe_rate,
                           abs(self.initial_rate)/500.)
       return self.x
     if self.elapsed == 0.:
-      target_rate = clip((target-self.target_first)/self.dt, -max_rate, max_rate)
+      safe_rate = max(float(max_rate), 1.0)
+      target_rate = clip((target-self.target_first)/self.dt, -safe_rate, safe_rate)
       self.initial_rate -= target_rate
       self.duration = max(self.duration, abs(self.initial_rate)/500.)
     self.elapsed += self.dt

@@ -407,6 +407,7 @@ class TestNoPedalUpDownPassthrough(unittest.TestCase):
     eng.enableLongControl = True
     eng.pedal_speed_kph = 91.7  # 57 mph (55 mph limit + 2 mph offset)
     eng.last_mpp_limit_mps = 24.587  # 55 mph
+    eng._remember_driver_offset()
 
     with open("/dev/shm/mpp_speed_limit", "w") as f:
       f.write("20.1168")

@@ -11,6 +11,9 @@ ButtonType = structs.CarState.ButtonEvent.Type
 CANCEL_ECHO_WINDOW_MS = 600
 SPOOF_ECHO_WINDOW_MS = 300
 # Brake + throttle resume: acknowledge a fresh press only at or below 20 mph
+PEDAL_MAX_TARGET_KPH = 145.0  # Same ceiling as openpilot cruise planning.
+MAP_MAX_LIMIT_MS = 85.0 * CV.MPH_TO_MS
+
 RESUME_MAX_SPEED_MS = 20.0 * 0.44704  # 20 mph (approx 8.94 m/s)
 
 
@@ -30,6 +33,8 @@ class PreAPEngagement:
     self.prev_stalk_pull_time_ms = -1000
 
     self.pedal_speed_kph = 0.0
+    self.last_mpp_limit_mps = 0.0
+    self.mpp_driver_offset_kph = 0.0
     self.voice_cruise_hold = False  # NAP_VOICE_HOLD_V1
     self.longCtrlEvent = None
 
@@ -95,10 +100,10 @@ class PreAPEngagement:
       if gas_resume and not self.enableLongControl and v_ego <= RESUME_MAX_SPEED_MS:
         self.enableLongControl = True
         self.enableJustCC = False
-        if self.resume_target_kph > 0:
+        if self._bounded_target(self.resume_target_kph) > 0:
           speed_uom_kph = CV.MPH_TO_KPH
           actual_kph = int(v_ego * CV.MS_TO_KPH / speed_uom_kph + 0.5) * speed_uom_kph
-          self.pedal_speed_kph = max(self.resume_target_kph, actual_kph) if v_ego >= 5.0 else self.resume_target_kph
+          self.pedal_speed_kph = self._bounded_target(max(self.resume_target_kph, actual_kph) if v_ego >= 5.0 else self.resume_target_kph)
         else:
           self.pedal_speed_kph = int(v_ego * CV.MS_TO_KPH)
         self.longCtrlEvent = "pccEnabled"
@@ -157,10 +162,10 @@ class PreAPEngagement:
         self.pending_enable = False
         if pedal_long_allowed:
           self.longCtrlEvent = "pccEnabled"
-          if self.resume_target_kph > 0:
+          if self._bounded_target(self.resume_target_kph) > 0:
             speed_uom_kph = CV.MPH_TO_KPH if speed_units == "MPH" else 1.0
             actual_kph = int(v_ego * CV.MS_TO_KPH / speed_uom_kph + 0.5) * speed_uom_kph
-            self.pedal_speed_kph = max(self.resume_target_kph, actual_kph) if v_ego >= 5.0 else self.resume_target_kph
+            self.pedal_speed_kph = self._bounded_target(max(self.resume_target_kph, actual_kph) if v_ego >= 5.0 else self.resume_target_kph)
           else:
             self.pedal_speed_kph = self._capture_target_speed(v_ego, speed_units)
         return button_events
@@ -220,32 +225,47 @@ class PreAPEngagement:
     # NAP_VOICE_HOLD_V1
     # Auto-update target speed when speed limit changes while driving
     if use_pedal and self.enableLongControl and not self.voice_cruise_hold:
-      try:
-        import os
-        if os.path.exists("/dev/shm/mpp_speed_limit"):
-          with open("/dev/shm/mpp_speed_limit", "r") as f:
-            val = f.read().strip()
-            limit_mps = float(val) if val else 0.0
-            if limit_mps > 0:
-              if not hasattr(self, "last_mpp_limit_mps"): self.last_mpp_limit_mps = 0.0
-              if limit_mps != self.last_mpp_limit_mps:
-                new_limit_kph = round((limit_mps * 2.236936) * 1.609344, 1)
-                offset_kph = 0.0
-                if self.last_mpp_limit_mps > 0 and self.pedal_speed_kph > 0:
-                  old_limit_kph = round((self.last_mpp_limit_mps * 2.236936) * 1.609344, 1)
-                  offset_kph = max(0.0, self.pedal_speed_kph - old_limit_kph)
-                self.last_mpp_limit_mps = limit_mps
-                # Instant set speed update with offset preservation (decisive prompt slowdown if not predicted in advance)
-                self.pedal_speed_kph = round(new_limit_kph + offset_kph, 1)
-      except Exception:
-        pass
+      limit_mps = self._read_map_limit()
+      if limit_mps is not None and limit_mps != self.last_mpp_limit_mps:
+        # Only physical stalk changes create an offset. A capture/resume target
+        # must never be compared with a map limit from an earlier session.
+        self.last_mpp_limit_mps = limit_mps
+        self.pedal_speed_kph = min(PEDAL_MAX_TARGET_KPH, round(
+          round(limit_mps * CV.MS_TO_KPH, 1) + self.mpp_driver_offset_kph, 1))
 
     # Consume voice requests after MPP and physical-stalk processing.
     # A physical stalk input in the same frame wins over the request.
     if cruise_buttons == prev_cruise_buttons:
       self._consume_voice_speed_request(use_pedal, real_brake_pressed)
 
+    if use_pedal:
+      self.pedal_speed_kph = self._bounded_target(self.pedal_speed_kph)
+      self.resume_target_kph = self._bounded_target(self.resume_target_kph)
     return button_events
+
+  @staticmethod
+  def _bounded_target(value):
+    return min(PEDAL_MAX_TARGET_KPH, max(0.0, value)) if math.isfinite(value) else 0.0
+
+  @staticmethod
+  def _read_map_limit():
+    import os
+    import time
+    path = "/dev/shm/mpp_speed_limit"
+    try:
+      with open(path) as stream:
+        age = time.time() - os.fstat(stream.fileno()).st_mtime
+        raw = stream.read(65)
+      value = float(raw)
+      if len(raw) <= 64 and 0 <= age <= 2.0 and math.isfinite(value) and 0 < value <= MAP_MAX_LIMIT_MS:
+        return value
+    except (OSError, ValueError, OverflowError):
+      pass
+    return None
+
+  def _remember_driver_offset(self):
+    if self.last_mpp_limit_mps > 0:
+      self.mpp_driver_offset_kph = max(0.0, self.pedal_speed_kph - round(self.last_mpp_limit_mps * CV.MS_TO_KPH, 1))
 
   def _consume_voice_speed_request(self, use_pedal, real_brake_pressed):
     # NAP_VOICE_HOLD_V1. A one-shot request, never a second speed writer.
@@ -398,7 +418,8 @@ class PreAPEngagement:
             self.pedal_speed_kph = max(self.pedal_speed_kph, actual_kph) + speed_uom_kph
           else:
             self.pedal_speed_kph = max(self.pedal_speed_kph, actual_kph) + 5 * speed_uom_kph
-          self.pedal_speed_kph = min(self.pedal_speed_kph, 270.0)
+          self.pedal_speed_kph = min(self.pedal_speed_kph, PEDAL_MAX_TARGET_KPH)
+          self._remember_driver_offset()
 
     elif CruiseButtons.is_decel(state):
       be.type = ButtonType.decelCruise
@@ -411,25 +432,19 @@ class PreAPEngagement:
           else:
             self.pedal_speed_kph -= 5 * speed_uom_kph
           self.pedal_speed_kph = max(self.pedal_speed_kph, 0.0)
+          self._remember_driver_offset()
 
     else:
       be.type = ButtonType.unknown
 
     return be
 
-  @staticmethod
-  def _capture_target_speed(v_ego, speed_units):
-    try:
-      import os
-      if os.path.exists("/dev/shm/mpp_speed_limit"):
-        with open("/dev/shm/mpp_speed_limit", "r") as f:
-          val = f.read().strip()
-          limit_mps = float(val) if val else 0.0
-          if limit_mps > 0:
-            target_kph = (limit_mps * 2.236936) * 1.609344
-            return round(target_kph, 1)
-    except Exception:
-      pass
+  def _capture_target_speed(self, v_ego, speed_units):
+    self.mpp_driver_offset_kph = 0.0
+    limit_mps = self._read_map_limit()
+    self.last_mpp_limit_mps = limit_mps or 0.0
+    if limit_mps is not None:
+      return self._bounded_target(round(limit_mps * CV.MS_TO_KPH, 1))
     speed_uom_kph = CV.MPH_TO_KPH if speed_units == "MPH" else 1.0
     current_speed_kph = int(v_ego * CV.MS_TO_KPH / speed_uom_kph + 0.5) * speed_uom_kph
-    return max(current_speed_kph, 0.0)
+    return self._bounded_target(current_speed_kph)

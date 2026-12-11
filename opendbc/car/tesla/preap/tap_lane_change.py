@@ -8,6 +8,7 @@ import time
 import uuid
 from collections import deque
 from pathlib import Path
+from opendbc.car.tesla.values import CruiseButtons
 
 from opendbc.car.tesla.preap.parked_signal_test import crc8
 
@@ -66,6 +67,7 @@ class PhysicalStalk:
     self.time = -math.inf
     self.direction = None
     self.started = None
+    self.manual_started = None
     self.gesture = 0
     self.events = deque(maxlen=128)
     self.sent = deque(maxlen=128)
@@ -89,11 +91,13 @@ class PhysicalStalk:
           continue
         if len(raw) != 8 or crc8(raw[:7]) != raw[7] or raw[2] & 3 == 3:
           self.raw, self.direction, self.started = None, None, None
+          self.manual_started = None
           self.events.append(("invalid", self.gesture, 0, now))
           continue
         direction = raw[2] & 3
         if not 0 <= now - self.time <= STALK_MAX_AGE:
           self.direction, self.started = None, None
+          self.manual_started = None
           self.events.append(("invalid", self.gesture, 0, now))
         previous = self.direction
         self.raw, self.time, self.direction = raw, now, direction
@@ -103,6 +107,7 @@ class PhysicalStalk:
           if direction:
             self.gesture += 1
             self.started = now if previous == 0 and not raw[0] & 63 else None
+            self.manual_started = self.started
             self.events.append(("press", self.gesture, direction, now))
           else:
             is_tap = self.started is not None and 0 < now - self.started <= TAP_MAX
@@ -110,8 +115,13 @@ class PhysicalStalk:
               ("tap" if is_tap else "release", self.gesture, previous, now)
             )
             self.started = None
+            self.manual_started = None
         if raw[0] & 63:
+          # Cruise input suppresses a tap gesture, but must not erase a
+          # separately qualified physical turn hold already in progress.
           self.started = None
+          if raw[0] & 63 == CruiseButtons.CANCEL:
+            self.manual_started = None
 
   def fresh(self, now):
     return self.raw is not None and 0 <= now - self.time <= STALK_MAX_AGE
@@ -299,8 +309,8 @@ class TapController:
         # No detent bit exists in STW_ACTN_RQ. Require a physical press held
         # beyond the tap window, observed from neutral, with fresh RX frames.
         "manual_turn_direction": (stalk.direction if stalk.fresh(now)
-                                  and stalk.started is not None
-                                  and now - stalk.started > TAP_MAX else 0),
+                                  and stalk.manual_started is not None
+                                  and now - stalk.manual_started > TAP_MAX else 0),
         "reason": self.reason,
       },
       now,
