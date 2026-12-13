@@ -1,5 +1,4 @@
 """Final acceleration-command transition checks, without sending CAN."""
-from unittest.mock import patch
 import pytest
 
 from opendbc.car.tesla.preap.accel_policy import ACCEL_RISE, REGEN_RELEASE_JERK, limit_regen_release
@@ -8,19 +7,17 @@ from opendbc.car.tesla.preap.virtual_das import VirtualDAS
 
 @pytest.mark.parametrize('personality', [0,1,2])
 def test_full_curve_cycle_at_final_accel_path(personality):
-  with patch('opendbc.car.tesla.preap.virtual_das.get_zero_torque') as zero:
-    zero.return_value.get.return_value=0.
-    vdas=VirtualDAS(.02)
-    for request in ([.4]*150+[-1.2]*100+[.4]*250+[-2.5]*100):
-      previous=vdas.jerk_limiter.a_limited
-      vdas.update(request,20.,vdas.prev_pedal_di,personality=personality)
-      value=vdas.jerk_limiter.a_limited
-      if request<previous:
-        assert value==pytest.approx(max(request,previous-.05))
-      else:
-        # Ordinary personality recovery is owned upstream by the planner.
-        assert 0. <= value-previous <= 2.5*.02+1e-9
-    assert value==pytest.approx(-2.5)
+  vdas=VirtualDAS(.02)
+  for request in ([.4]*150+[-1.2]*100+[.4]*250+[-2.5]*100):
+    previous=vdas.jerk_limiter.a_limited
+    vdas.update(request,20.,vdas.prev_pedal_di,personality=personality)
+    value=vdas.jerk_limiter.a_limited
+    if request<previous:
+      assert value==pytest.approx(max(request,previous-.05))
+    else:
+      # Ordinary personality recovery is owned upstream by the planner.
+      assert 0. <= value-previous <= 2.5*.02+1e-9
+  assert value==pytest.approx(-2.5)
 
 
 @pytest.mark.parametrize('personality', [0,1,2])

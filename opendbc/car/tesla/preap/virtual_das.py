@@ -255,7 +255,8 @@ class VirtualDAS:
     # Fresh planner gate must authorize, or feedforward stays unchanged.
     grade_load = self.pitch_assist.update(
       orientation_ned if orientation_ned is not None else [],
-      v_ego, a_limited, allowed=allow_pitch)
+      # The physical slew limiter may still be positive on the first braking tick.
+      v_ego, a_limited, allowed=allow_pitch and math.isfinite(a_cmd) and a_cmd >= 0.)
     motor_request = float(clip(a_limited + grade_load, -2.5, ACCEL_MAX))
     self.motor_accel = self.motor_jerk_limiter.update(motor_request)
     self.motor_slew_limited = abs(self.motor_accel - motor_request) > 1e-6

@@ -30,6 +30,7 @@ class PreAPLongController:
     self.prev_enable_long_control = False
     self.prev_requested_long = False
     self.prev_preap_long_active = False
+    self.gas_override_pending = False
     self.vdas = VirtualDAS(dt=0.02)
     self.pitch_plan_gate = OpenRoadPitchPermission()
 
@@ -49,6 +50,8 @@ class PreAPLongController:
     # sets OVERRIDE_LONGITUDINAL), but we still need to track state and
     # send pedal commands for smooth transitions.
     pedal_engaged = requested_long and pedal_long_allowed
+    if not pedal_engaged:
+      self.gas_override_pending = False
 
     # --- Engage transition ---
     requested_long_rising = (not self.prev_requested_long) and requested_long
@@ -82,6 +85,7 @@ class PreAPLongController:
           if CS.out.gasPressed:
             # Gas pressed: driver is controlling. Pass through their foot
             # directly (enable=0) but track their position for smooth resume.
+            self.gas_override_pending = True
             self.vdas.jerk_limiter.reset()
             self.prev_pedal_di = max(CS.pedal_interceptor_value, PEDAL_DI_ZERO)
             can_sends.append(tesla_can.create_pedal_command(0, enable=0))
@@ -90,7 +94,12 @@ class PreAPLongController:
             accel_request = float(actuators.accel)
             if not self.prev_preap_long_active:
               self.prev_pedal_di = float(CS.pedal_interceptor_value)
-              self.vdas.reset(a_init=accel_request, pedal_di_init=self.prev_pedal_di)
+              # On gas release the last plan can still request full acceleration.
+              # Keep the existing rise limit, including across an inactive IPC tick.
+              # Never delay a negative request or change a new stalk engagement.
+              initial_accel = min(accel_request, 0.) if self.gas_override_pending else accel_request
+              self.vdas.reset(a_init=initial_accel, pedal_di_init=self.prev_pedal_di)
+              self.gas_override_pending = False
 
             self.prev_pedal_di = self.vdas.update(
               accel_request, CS.out.vEgo, self.prev_pedal_di,

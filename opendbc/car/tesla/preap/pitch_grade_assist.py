@@ -142,7 +142,10 @@ class PitchGradeAssist:
               and v_ego >= MIN_SPEED and 0.0 <= accel_cmd <= MAX_STEADY_ACCEL
               and self.stable_s >= SETTLE_SECONDS)
     active = mode == "on" and verified and self.armed and allowed and steady
-    if mode != "on" or not verified or not self.armed or not allowed:
+    # A negative command revokes support immediately. Keep the gentle decay
+    # for valid positive commands outside the steady assistance window.
+    if (mode != "on" or not verified or not self.armed or not allowed
+        or not math.isfinite(accel_cmd) or accel_cmd < 0. or not math.isfinite(v_ego)):
       self.applied_mps2 = 0.0
     elif not steady:
       self.applied_mps2 += bound(-self.applied_mps2,
@@ -196,7 +199,9 @@ class OpenRoadPitchPermission:
         return False
       plan = self.sm['longitudinalPlan']
       model = self.sm['modelV2']
-      if (plan.hasLead or plan.shouldStop or not plan.allowThrottle
+      if (not math.isfinite(plan.aTarget) or plan.aTarget < 0.
+          or not math.isfinite(CS.out.vCruise)
+          or plan.hasLead or plan.shouldStop or not plan.allowThrottle
           or model.action.shouldStop):
         return False
       if (not CC.longActive

@@ -1,7 +1,7 @@
 """Tests for VirtualDAS: JerkLimiter, feedforward, and inner PID."""
 
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 import numpy as np
 
 from opendbc.car.tesla.preap.virtual_das import JerkLimiter, VirtualDAS
@@ -89,20 +89,12 @@ def mock_nap_conf():
     yield mock_conf
 
 
-@pytest.fixture()
-def mock_zero_torque():
-  mock_zt = MagicMock()
-  mock_zt.get.return_value = PEDAL_DI_ZERO
-  with patch('opendbc.car.tesla.preap.virtual_das.get_zero_torque', return_value=mock_zt):
-    yield mock_zt
-
-
 # --- Phase 1: VirtualDAS feedforward + jerk limiter ---
 
 class TestVirtualDAS:
 
   @pytest.fixture(autouse=True)
-  def _fixtures(self, mock_nap_conf, mock_zero_torque):
+  def _fixtures(self, mock_nap_conf):
     pass
 
   def test_steady_state_zero_accel(self):
@@ -210,7 +202,7 @@ def _simulate_plant(vdas, a_cmd, v_ego, dt, n_steps, plant_delay_steps=15, plant
 class TestInnerPID:
 
   @pytest.fixture(autouse=True)
-  def _fixtures(self, mock_nap_conf, mock_zero_torque):
+  def _fixtures(self, mock_nap_conf):
     pass
 
   def test_pid_correction_reduces_steady_state_error(self):
@@ -320,7 +312,7 @@ class TestInnerPID:
 class TestFeedforwardModel:
 
   @pytest.fixture(autouse=True)
-  def _fixtures(self, mock_nap_conf, mock_zero_torque):
+  def _fixtures(self, mock_nap_conf):
     pass
 
   def test_default_table_with_road_load_at_grid_points(self):
@@ -472,7 +464,7 @@ class TestGradeEstimator:
     _, pitch_comp = ge.update([0.0, math.radians(20.0), 0.0])
     assert abs(pitch_comp) <= MAX_PITCH_COMPENSATION + 0.01
 
-  def test_pitch_cannot_alter_motor_request_or_net_feedback(self, mock_nap_conf, mock_zero_torque):
+  def test_pitch_cannot_alter_motor_request_or_net_feedback(self, mock_nap_conf):
     """Pitch feedforward stays disabled while net feedback remains unadjusted."""
     import math
     vdas = VirtualDAS(dt=0.02)
