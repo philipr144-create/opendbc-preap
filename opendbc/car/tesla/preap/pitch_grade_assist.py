@@ -19,7 +19,7 @@ MAX_SUPPORT = .10       # m/s^2, uphill only
 MAX_SLEW_UP = .04       # m/s^3
 MAX_SLEW_DOWN = .08     # m/s^3
 MIN_SPEED = 8.0        # ~18 mph
-MAX_STEADY_ACCEL = .12
+MAX_STEADY_ACCEL = .35
 SETTLE_SECONDS = 4.0
 POLL_SECONDS = .25
 
@@ -89,8 +89,7 @@ class PitchGradeAssist:
           reference_offset = float(reference)
       except (OSError, TypeError, ValueError):
         pass
-      if not verified and predictive_grade_toggle:
-        verified = True
+      # Require genuine calibration verification (pitch_assist_verified) rather than bypassing on toggle.
     self._settings = (mode, verified, reference_offset)
 
   def reset(self):
@@ -143,8 +142,11 @@ class PitchGradeAssist:
               and v_ego >= MIN_SPEED and 0.0 <= accel_cmd <= MAX_STEADY_ACCEL
               and self.stable_s >= SETTLE_SECONDS)
     active = mode == "on" and verified and self.armed and allowed and steady
-    if not active:
+    if mode != "on" or not verified or not self.armed or not allowed:
       self.applied_mps2 = 0.0
+    elif not steady:
+      self.applied_mps2 += bound(-self.applied_mps2,
+                                -MAX_SLEW_DOWN * self.dt, MAX_SLEW_UP * self.dt)
     else:
       self.applied_mps2 += bound(self.candidate_mps2 - self.applied_mps2,
                                 -MAX_SLEW_DOWN * self.dt, MAX_SLEW_UP * self.dt)

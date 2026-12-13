@@ -33,7 +33,7 @@ ACCEL_PREAP_FOLLOW = [0.9, 1.1, 0.9, 0.842, 0.753, 0.664, 0.6, 0.557, 0.49, 0.45
 PEDAL_LONG_K_BP = [0.0, 3.0, 6.0, 35.0]
 # PREAP_SINGLE_LOOP_RECOVERY_V1
 PEDAL_LONG_KP_V = [0.0, 0.0, 0.0, 0.0]  # aEgo noise must not directly move the pedal
-PEDAL_LONG_KI_V = [0.04, 0.06, 0.10, 0.15]  # Slow trim for hills, drag, and steady speed
+PEDAL_LONG_KI_V = [0.06, 0.14, 0.25, 0.30]  # Slow trim for hills, drag, and steady speed
 
 # Virtual DAS inner PID — sits inside carcontroller, corrects the
 # feedforward output by tracking (a_cmd - a_ego_future). Conservative

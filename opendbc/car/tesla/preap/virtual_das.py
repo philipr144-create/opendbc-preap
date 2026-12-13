@@ -202,7 +202,7 @@ class VirtualDAS:
     self.dt = dt
     self.jerk_limiter = JerkLimiter(j_pos_max=2.5, j_neg_max=2.5, dt=dt)
     self.ff_model = FeedforwardModel()
-    self.motor_jerk_limiter = JerkLimiter(dt=dt)
+    self.motor_jerk_limiter = JerkLimiter(j_pos_max=6.0, j_neg_max=6.0, dt=dt)
     self.grade_load = self.motor_accel = self.accel_request = 0.
     self.pitch_assist = PitchGradeAssist(dt=dt)
     self.prev_pedal_di = 0.0
@@ -246,7 +246,7 @@ class VirtualDAS:
 
     fast_lift = getattr(self, 'fast_lift_enabled', True) and (a_cmd < -0.15)
     self.jerk_limiter.j_neg_max = 5.0 if fast_lift else 2.5
-    self.motor_jerk_limiter.j_neg_max = 5.0 if fast_lift else 2.5
+    self.motor_jerk_limiter.j_neg_max = 8.0 if fast_lift else 6.0
     a_limited = self.jerk_limiter.update(a_cmd)
     self.accel_slew_limited = abs(a_limited - a_cmd) > 1e-6
 
