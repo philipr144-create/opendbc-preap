@@ -304,9 +304,17 @@ def update_preap(cs, can_parsers):
       _sett = __import__('json').load(stream)
     _off = 5.0 if _sett.get('speed_offset', False) else 0.0
     _trim = float(_sett.get('speed_trim', 0.0))
+    if not math.isfinite(_trim) or not -5.0 <= _trim <= 5.0:
+      _trim = 0.0
     ret.cruiseState.speed += ((_off + _trim) * CV.MPH_TO_MS)
   except:
     pass
+
+  # Final pedal target boundary, after all map, resume, button and trim writers.
+  if use_pedal:
+    from opendbc.car.tesla.preap.engagement import PEDAL_MAX_TARGET_KPH
+    speed = ret.cruiseState.speed
+    ret.cruiseState.speed = min(PEDAL_MAX_TARGET_KPH * CV.KPH_TO_MS, max(0.0, speed)) if math.isfinite(speed) else 0.0
 
   return ret
 

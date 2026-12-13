@@ -105,8 +105,8 @@ def compute_pedal_command(accel_request: float, v_ego: float, prev_pedal_di: flo
   # Asymmetric rate limiter
   pedal_di = float(clip(pedal_di, prev_pedal_di - PEDAL_RAMP_RATE_DOWN, prev_pedal_di + PEDAL_RAMP_RATE_UP))
 
-  # Hysteresis: suppress small oscillations in pedal output
-  if abs(pedal_di - prev_pedal_di) < PEDAL_HYST_GAP:
+  # Hysteresis: suppress small oscillations in pedal output (bypass on decel)
+  if abs(pedal_di - prev_pedal_di) < PEDAL_HYST_GAP and accel_request >= -0.15:
     pedal_di = prev_pedal_di
 
   pedal_cmd = nap_conf.di_to_pedal(pedal_di)

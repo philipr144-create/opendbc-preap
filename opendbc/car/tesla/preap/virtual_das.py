@@ -236,6 +236,17 @@ class VirtualDAS:
     """
     # The planner owns personality and ordinary comfort transitions. This
     # stage accepts bounded feedback compensation and retains physical slew.
+    # Check if fast pedal lift on closing lead is enabled (Feature 3)
+    import time
+    now_mono = time.monotonic()
+    if not hasattr(self, '_last_fast_lift_check') or now_mono - self._last_fast_lift_check > 1.0:
+      self._last_fast_lift_check = now_mono
+      from opendbc.car.tesla.preap.lead_closing_assist import read_fast_lead_lift
+      self.fast_lift_enabled = read_fast_lead_lift()
+
+    fast_lift = getattr(self, 'fast_lift_enabled', True) and (a_cmd < -0.15)
+    self.jerk_limiter.j_neg_max = 5.0 if fast_lift else 2.5
+    self.motor_jerk_limiter.j_neg_max = 5.0 if fast_lift else 2.5
     a_limited = self.jerk_limiter.update(a_cmd)
     self.accel_slew_limited = abs(a_limited - a_cmd) > 1e-6
 
@@ -273,8 +284,9 @@ class VirtualDAS:
     pedal_profile = nap_conf.get_pedal_profile_values()
     max_pedal_value = float(interp(v_ego, PEDAL_BP, pedal_profile))
     limited_di = float(clip(pedal_di, PEDAL_DI_MIN, max_pedal_value))
+    neutral_di = float(interp(v_ego, FF_SPEED_BP, NEUTRAL_DI))
     self.pedal_limited = abs(limited_di - pedal_di) > 1e-6
-    pedal_di = self._rate_limit(limited_di, prev_pedal_di)
+    pedal_di = self._rate_limit(limited_di, prev_pedal_di, fast_lift=fast_lift, neutral_di=neutral_di)
     self.pedal_slew_limited = abs(pedal_di - limited_di) > 1e-6
 
     self.prev_pedal_di = pedal_di
@@ -302,10 +314,15 @@ class VirtualDAS:
 
     return float(clip(pedal_di, PEDAL_DI_MIN, max_pedal_value))
 
-  def _rate_limit(self, pedal_di: float, prev_pedal_di: float) -> float:
+  def _rate_limit(self, pedal_di: float, prev_pedal_di: float, fast_lift: bool = False, neutral_di: float = 0.0) -> float:
     """Safety backstop: asymmetric DI rate limit."""
+    ramp_down = PEDAL_RAMP_RATE_DOWN
+    # Fast throttle lift applies strictly above physical motor neutral (releasing positive torque)
+    if fast_lift and prev_pedal_di > neutral_di:
+      max_drop_to_neutral = max(0.0, prev_pedal_di - neutral_di)
+      ramp_down = min(6.0, max(PEDAL_RAMP_RATE_DOWN, max_drop_to_neutral))
     return float(clip(
       pedal_di,
-      prev_pedal_di - PEDAL_RAMP_RATE_DOWN,
+      prev_pedal_di - ramp_down,
       prev_pedal_di + PEDAL_RAMP_RATE_UP,
     ))

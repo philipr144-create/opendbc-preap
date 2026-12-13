@@ -16,6 +16,13 @@ from opendbc.car.tesla.preap.tap_lane_change import NavigationSignalController, 
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 from opendbc.car.tesla.preap.steering_override import hands_on_override, takeover_torque_threshold
 from opendbc.car.tesla.preap.steering_handover import QuietHandover, SteeringRecovery, WheelMotion
+from opendbc.car.tesla.preap.steering_motion import SteeringMotion
+
+def limit_smoothed_angle(previous, target, delta, speed, measured, active, limits, vm):
+  # Comfort smoothing must neither overshoot its target nor bypass safety.
+  candidate = float(np.clip(previous + delta, min(previous, target), max(previous, target)))
+  return apply_steer_angle_limits_vm(candidate, previous, speed, measured, active, limits, vm)
+
 
 def get_safety_CP():
   from opendbc.car.tesla.interface import CarInterface
@@ -122,20 +129,6 @@ class CarController(CarControllerBase):
       self.low_speed_turn_takeover_latched = False
       self.low_speed_turn_reacquire_timer = 0
 
-    if blinker_on and speed_mph < 25.0:
-      self.low_speed_turn_exit_timer = 100
-    elif self.low_speed_turn_exit_timer > 0:
-      self.low_speed_turn_exit_timer -= 1
-
-    low_speed_turn_profile = (
-      speed_mph < 25.0
-      and blinker_on
-    )
-
-    city_turn_context = (
-      low_speed_turn_profile
-    )
-
     # Driver effort yields immediately. Only continuous quiet effort can
     # release ownership; changing the signal or desired angle cannot release it.
     if not hasattr(self, 'steering_handover'):
@@ -172,48 +165,51 @@ class CarController(CarControllerBase):
       self.steering_recovery_needed = False
       self.steering_recovery.reset()
     lat_active = CC.latActive and healthy and not overriding
-    if overriding:
-      # Keep normal turning authority once control returns; only the
-      # initial angle mismatch is blended, not the ongoing path.
+
+    # Preserve turn-exit unwind authority if blinker cancels mid-unwind or
+    # during a mid-turn driver takeover, without altering normal non-blinker cruising.
+    if blinker_on and speed_mph < 25.0 and CC.latActive:
+      self.low_speed_turn_exit_timer = 150
+    elif not CC.latActive or speed_mph >= 25.0:
       self.low_speed_turn_exit_timer = 0
-      low_speed_turn_profile = False
+    elif self.low_speed_turn_exit_timer > 0:
+      if overriding:
+        self.low_speed_turn_exit_timer = 150
+      elif (not self.steering_recovery_needed
+            and not self.steering_recovery.active
+            and abs(CS.out.steeringAngleDeg) < 15.0
+            and abs(actuators.steeringAngleDeg) < 15.0):
+        self.low_speed_turn_exit_timer = 0
+      else:
+        self.low_speed_turn_exit_timer -= 1
+
+    low_speed_turn_profile = (
+      speed_mph < 25.0
+      and (blinker_on or self.low_speed_turn_exit_timer > 0)
+    )
+
+    city_turn_context = (
+      low_speed_turn_profile
+    )
+
     # Telemetry only: expose the final local command gate to card's optional
     # status publisher. No subscriptions, I/O or control changes here.
     self.nap_spoken_control_state = (bool(overriding), bool(lat_active))
     # ----------------------------------
 
     if self.frame % 2 == 0:
-      target_angle = CS.out.steeringAngleDeg if overriding else actuators.steeringAngleDeg
-      if lat_active and self.steering_recovery_needed:
-        self.steering_recovery.seed(CS.out.steeringAngleDeg, self.steering_wheel_motion.rate,
-                                   CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE / self.steering_recovery.dt)
-        self.steering_recovery_needed = False
-      recovering = lat_active and self.steering_recovery.active
-      if recovering:
-        # Shape a reachable target. Safety's speed-dependent angle ceiling
-        # remains authoritative; an unreachable raw target cannot trap recovery.
-        max_angle = min(CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_MAX,
-                        get_max_angle_vm(max(CS.out.vEgoRaw, 1.), self.VM, CarControllerParams))
-        target_angle = self.steering_recovery.update(
-          float(np.clip(target_angle, -max_angle, max_angle)),
-          CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE / self.steering_recovery.dt)
-      if overriding:
-        self.apply_angle_last = CS.out.steeringAngleDeg
-
       # ========================================================
-      # PREAP LOW-SPEED SMOOTH STEERING PROFILE (< 25 mph)
-      #
-      # Provides fast, agile steering response (up to 210 deg/s)
-      # while applying S-curve angular acceleration limiting to
-      # completely eliminate low-speed chatter, hunting, and
-      # mechanical stalk-cancel torque shocks.
+      # PREAP LOW-SPEED STEERING RESPONSE (< 25 mph)
+      # Restore the previous signaled-turn rate table. Vehicle-model
+      # acceleration/jerk limits and driver handover remain authoritative.
       # ========================================================
       params_to_use = CarControllerParams
+      active_rate_limit = CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE
 
       if not hasattr(self, 'params'):
         from openpilot.common.params import Params
         self.params = Params()
-        self.low_speed_steering_rate_enabled = True
+        self.low_speed_steering_rate_enabled = self.params.get_bool("NAPLowSpeedSteeringRate")
 
       if self.frame % 100 == 0:
         self.low_speed_steering_rate_enabled = self.params.get_bool("NAPLowSpeedSteeringRate")
@@ -228,12 +224,13 @@ class CarController(CarControllerBase):
         )
 
         if low_speed_turn_profile:
-          # Active turn/maneuver: 4.20 deg/20ms (210 deg/s) @ 5 mph -> 3.00 deg/20ms (150 deg/s) @ 25 mph
-          low_speed_max_angle_rate = 4.20 - (1.20 * speed_fraction)
+          # Signaled turn & active unwind: 9 deg/20ms at <=5 mph, tapering to 7 at 25 mph.
+          low_speed_max_angle_rate = 9.0 - (2.0 * speed_fraction)
         else:
           # Cruising/curves: 3.20 deg/20ms (160 deg/s) @ 5 mph -> 2.20 deg/20ms (110 deg/s) @ 25 mph
           low_speed_max_angle_rate = 3.20 - (1.00 * speed_fraction)
 
+        active_rate_limit = low_speed_max_angle_rate
         scaled_limits = replace(
           CarControllerParams.ANGLE_LIMITS,
           MAX_ANGLE_RATE=low_speed_max_angle_rate,
@@ -244,33 +241,33 @@ class CarController(CarControllerBase):
           STEER_STEP=CarControllerParams.STEER_STEP,
         )
 
-      # Near-field low-speed vision jitter rejection:
-      # Strips out high-frequency frame noise without adding latency to real steering intent
-      if not hasattr(self, 'filtered_target_angle'):
-        self.filtered_target_angle = CS.out.steeringAngleDeg
-      if speed_mph < 20.0 and lat_active and not overriding and not recovering:
-        self.filtered_target_angle = 0.65 * target_angle + 0.35 * self.filtered_target_angle
-        target_angle = self.filtered_target_angle
-      else:
-        self.filtered_target_angle = target_angle
+      active_max_rate = active_rate_limit / self.steering_recovery.dt
+      target_angle = CS.out.steeringAngleDeg if overriding else actuators.steeringAngleDeg
+      if lat_active and self.steering_recovery_needed:
+        self.steering_recovery.seed(CS.out.steeringAngleDeg, self.steering_wheel_motion.rate,
+                                   active_max_rate)
+        self.steering_recovery_needed = False
+      recovering = lat_active and self.steering_recovery.active
+      if recovering:
+        # Shape a reachable target. Safety's speed-dependent angle ceiling
+        # remains authoritative; an unreachable raw target cannot trap recovery.
+        max_angle = min(CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_MAX,
+                        get_max_angle_vm(max(CS.out.vEgoRaw, 1.), self.VM, CarControllerParams))
+        target_angle = self.steering_recovery.update(
+          float(np.clip(target_angle, -max_angle, max_angle)),
+          active_max_rate)
+      if overriding:
+        self.apply_angle_last = CS.out.steeringAngleDeg
 
-      vm_target_angle = apply_steer_angle_limits_vm(target_angle, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
-                                                    lat_active, params_to_use, self.VM)
-
-      # S-curve angular acceleration / jerk damping:
-      # Limits rate-of-change of the steering velocity to prevent 10 Hz EPAS chatter
-      if not hasattr(self, 'prev_steer_rate'):
-        self.prev_steer_rate = 0.0
-
-      if lat_active and not overriding:
-        max_rate_accel = 0.85 if speed_mph < 25.0 else 0.50
-        desired_rate = vm_target_angle - self.apply_angle_last
-        limited_rate = float(np.clip(desired_rate, self.prev_steer_rate - max_rate_accel, self.prev_steer_rate + max_rate_accel))
-        self.apply_angle_last += limited_rate
-        self.prev_steer_rate = limited_rate
-      else:
-        self.apply_angle_last = vm_target_angle
-        self.prev_steer_rate = 0.0
+      # Experimental bounded motion shaping. Keep the unfiltered controller
+      # as an independent reference so small frame errors cannot accumulate.
+      if not hasattr(self, 'steering_motion'):
+        self.steering_motion = SteeringMotion()
+      self.apply_angle_last = self.steering_motion.update(
+        target_angle, self.apply_angle_last, CS.out.vEgoRaw,
+        CS.out.steeringAngleDeg, lat_active, params_to_use, self.VM,
+        apply_steer_angle_limits_vm,
+        enabled=speed_mph < 25.0 and not recovering)
       if recovering:
         self.steering_recovery.commit(self.apply_angle_last)
       cntr = (self.frame // 2) % 16
