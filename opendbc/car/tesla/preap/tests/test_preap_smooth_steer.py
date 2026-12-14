@@ -65,5 +65,49 @@ class TestPreAPLowSpeedSmoothSteering(unittest.TestCase):
     self.assertLessEqual(np.max(np.abs(jerks)), max_rate_accel + 1e-4)
 
 
+  def test_steering_motion_eliminates_reversals_and_tracks_ramp_with_minimal_lag(self):
+    from opendbc.car.tesla.preap.steering_motion import SteeringMotion
+    sm = SteeringMotion()
+    limits = CarControllerParams
+    prev = 0.0
+    outs, refs = [], []
+    # Smooth 90 deg/s ramp + 20 Hz +/-12 deg chatter -> profiler suppresses high-freq torque reversals
+    for i in range(60):
+      base = 90.0 * (i * 0.02)
+      noisy_target = base + (12.0 if i % 2 == 0 else -12.0)
+      prev = sm.update(noisy_target, prev, 4.5, prev, True, limits, self.VM, apply_steer_angle_limits_vm, enabled=True)
+      outs.append(prev)
+      refs.append(sm.reference)
+    accels = np.diff(outs, 2) / (0.02 ** 2)
+    self.assertLessEqual(float(np.max(np.abs(accels))), 2050.0)
+    # Tracking error vs underlying ramp stays tight once past initial transient
+    # Compare against the physically rate-limited reference trajectory
+    errs = [abs(outs[i] - refs[i]) for i in range(15, 60)]
+    self.assertLess(max(errs), 5.0)
+    # No unintended sign reversals on a positive turn-in ramp
+    deltas = np.diff(outs)
+    self.assertEqual(int(np.sum(deltas < -0.05)), 0)
+
+    # Clean smooth ramp tracks with <= 3.0 deg lag
+    sm.reset()
+    prev = 0.0
+    clean_outs = []
+    for i in range(60):
+      tgt = 100.0 * (i * 0.02)
+      prev = sm.update(tgt, prev, 4.5, prev, True, limits, self.VM, apply_steer_angle_limits_vm, enabled=True)
+      clean_outs.append(prev)
+    clean_errs = [abs(clean_outs[i] - 100.0 * (i * 0.02)) for i in range(15, 60)]
+    self.assertLess(float(np.mean(clean_errs)), 3.0)
+
+  def test_steering_motion_seed_continuity_after_recovery(self):
+    from opendbc.car.tesla.preap.steering_motion import SteeringMotion
+    sm = SteeringMotion()
+    limits = CarControllerParams
+    sm.seed(80.0, rate_deg_s=100.0)
+    nxt = sm.update(82.0, 80.0, 5.0, 80.0, True, limits, self.VM, apply_steer_angle_limits_vm, enabled=True)
+    self.assertGreater(nxt - 80.0, 1.4)
+    self.assertLessEqual(nxt - 80.0, 2.5)
+
+
 if __name__ == '__main__':
   unittest.main()

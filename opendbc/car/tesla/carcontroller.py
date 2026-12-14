@@ -263,6 +263,7 @@ class CarController(CarControllerBase):
       # as an independent reference so small frame errors cannot accumulate.
       if not hasattr(self, 'steering_motion'):
         self.steering_motion = SteeringMotion()
+      prev_applied = self.apply_angle_last
       self.apply_angle_last = self.steering_motion.update(
         target_angle, self.apply_angle_last, CS.out.vEgoRaw,
         CS.out.steeringAngleDeg, lat_active, params_to_use, self.VM,
@@ -270,6 +271,9 @@ class CarController(CarControllerBase):
         enabled=speed_mph < 25.0 and not recovering)
       if recovering:
         self.steering_recovery.commit(self.apply_angle_last)
+        self.steering_motion.seed(
+          self.apply_angle_last,
+          (self.apply_angle_last - prev_applied) / self.steering_recovery.dt)
       cntr = (self.frame // 2) % 16
       can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, lat_active))
       can_sends.append(self.tesla_can.create_epas_control(cntr, 1)) # EPAS must stay powered to avoid shudder
