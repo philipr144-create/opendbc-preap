@@ -24,7 +24,7 @@ _resume_toggle_last_read_ms = 0
 _resume_toggle_enabled = False
 
 # NAP_FACTORY_CRUISE_EXP_SELECTOR_V1
-# Factory cruise end-button: OFF -> Normal, STANDBY -> Experimental.
+# Factory cruise end-button: OFF -> Brake+Throttle Resume off, STANDBY -> on.
 # Writes the same persistent parameter used by the on-screen button.
 import queue as _nap_exp_queue_module
 import threading as _nap_exp_threading
@@ -48,9 +48,9 @@ def _nap_exp_writer():
       pass
 
     try:
-      if params.get_bool("ExperimentalMode") != enabled:
-        params.put_bool("ExperimentalMode", enabled)
-        print("NAP cruise switch: ExperimentalMode =", enabled)
+      if params.get_bool("NAPBrakeThrottleResume") != enabled:
+        params.put_bool("NAPBrakeThrottleResume", enabled)
+        print("NAP cruise switch: NAPBrakeThrottleResume =", enabled)
     except Exception as exc:
       print("NAP cruise switch parameter error:", exc)
 

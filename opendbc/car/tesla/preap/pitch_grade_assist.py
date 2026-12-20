@@ -175,7 +175,7 @@ class OpenRoadPitchPermission:
     self.cruise_source = None
     try:
       from cereal import messaging, log, car
-      self.sm = messaging.SubMaster(['longitudinalPlan', 'modelV2'])
+      self.sm = messaging.SubMaster(['longitudinalPlan', 'modelV2', 'selfdriveState'])
       self.cruise_source = log.LongitudinalPlan.LongitudinalPlanSource.cruise
       self.pid_state = car.CarControl.Actuators.LongControlState.pid
     except Exception:
@@ -187,12 +187,14 @@ class OpenRoadPitchPermission:
     try:
       import time
       self.sm.update(0)  # explicitly nonblocking; never wait for IPC
-      if not self.sm.all_checks(['longitudinalPlan', 'modelV2']):
+      if not self.sm.all_checks(['longitudinalPlan', 'modelV2', 'selfdriveState']):
         return False
       times = self.sm.recv_time
       now = time.monotonic()
       if any(not math.isfinite(times[n]) or now - times[n] > .5 or now < times[n]
-             for n in ('longitudinalPlan', 'modelV2')):
+             for n in ('longitudinalPlan', 'modelV2', 'selfdriveState')):
+        return False
+      if self.sm['selfdriveState'].experimentalMode:
         return False
       plan = self.sm['longitudinalPlan']
       model = self.sm['modelV2']

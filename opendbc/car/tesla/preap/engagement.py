@@ -51,10 +51,20 @@ class PreAPEngagement:
     self.resume_ready_for_press = False
     self.resume_press_ms = 0
     self.resume_prev_gas_pressed = False
+    self.model_cruise = False
+    self.low_speed_handoff = False
+    self.handoff_paused = False
     self.resume_sequence = 0
     self.pending_gas_resume_ms = 0
 
+  def set_model_cruise(self, enabled):
+    if self.model_cruise != enabled:
+      # Reacquire current map data on return, even if its value is unchanged.
+      self.last_mpp_limit_mps = 0.0
+      self.model_cruise = enabled
+
   def clear_brake_resume(self):
+    self.handoff_paused = False
     self.brake_paused_long = False
     self.resume_ready_for_press = False
     self.resume_press_ms = 0
@@ -75,6 +85,27 @@ class PreAPEngagement:
         self.resume_press_ms = 0
         self.pending_gas_resume_ms = 0
         return False
+
+      # A stop often starts above the threshold. Enter the stricter policy
+      # as soon as the paused car slows down, including the release frame.
+      if self.low_speed_handoff and 0.0 <= v_ego < 7.0 * CV.MPH_TO_MS:
+        self.handoff_paused = True
+      if self.handoff_paused:
+        # Never treat overlapping pedals or a pre-release tap as permission.
+        self.pending_gas_resume_ms = 0
+        if (not self.low_speed_handoff or not pedal_available or not math.isfinite(v_ego)
+            or not 0.0 <= v_ego < 7.0 * CV.MPH_TO_MS or self._bounded_target(self.resume_target_kph) <= 0.0):
+          self.clear_brake_resume()
+          return False
+        if real_brake_pressed:
+          self.resume_ready_for_press = False
+          return False
+        if not gas_pressed:
+          self.resume_ready_for_press = True
+          return False
+        if not self.resume_ready_for_press or not gas_rising:
+          return False
+        self.handoff_paused = False
 
       # Track brake release edge and buffer gas presses during foot transition
       if real_brake_pressed:
@@ -158,7 +189,7 @@ class PreAPEngagement:
         carlog.debug("STALK resume from brake-pause (button=%s)", cruise_buttons)
         self.enableLongControl = long_control_allowed
         self.enableJustCC = not long_control_allowed
-        self.brake_paused_long = False
+        self.clear_brake_resume()
         self.pending_enable = False
         if pedal_long_allowed:
           self.longCtrlEvent = "pccEnabled"
@@ -207,11 +238,12 @@ class PreAPEngagement:
     # Brake drops longitudinal while keeping lateral (pedal mode only)
     brake_rising_edge = real_brake_pressed and not self.preap_brake_pressed_prev
     if use_pedal:
-      if brake_rising_edge and self.cruiseEnabled and self.enableLongControl:
+      if (brake_rising_edge or (self.low_speed_handoff and real_brake_pressed and v_ego < 7.0 * CV.MPH_TO_MS)) and self.cruiseEnabled and self.enableLongControl:
         carlog.debug("BRAKE rising edge — dropping longitudinal")
         self.resume_target_kph = self.pedal_speed_kph
         self.voice_cruise_hold = False  # End voice hold when long pauses.
         self.brake_paused_long = True
+        self.handoff_paused = self.low_speed_handoff and 0.0 <= v_ego < 7.0 * CV.MPH_TO_MS
         self.resume_ready_for_press = False
         self.resume_press_ms = 0
         self.enableLongControl = False
@@ -224,7 +256,7 @@ class PreAPEngagement:
     # MPP remains active, but cannot replace a voice-held manual target.
     # NAP_VOICE_HOLD_V1
     # Auto-update target speed when speed limit changes while driving
-    if use_pedal and self.enableLongControl and not self.voice_cruise_hold:
+    if use_pedal and self.enableLongControl and not self.voice_cruise_hold and not self.model_cruise:
       limit_mps = self._read_map_limit()
       if limit_mps is not None and limit_mps != self.last_mpp_limit_mps:
         # Only physical stalk changes create an offset. A capture/resume target
@@ -441,7 +473,7 @@ class PreAPEngagement:
 
   def _capture_target_speed(self, v_ego, speed_units):
     self.mpp_driver_offset_kph = 0.0
-    limit_mps = self._read_map_limit()
+    limit_mps = None if self.model_cruise else self._read_map_limit()
     self.last_mpp_limit_mps = limit_mps or 0.0
     if limit_mps is not None:
       return self._bounded_target(round(limit_mps * CV.MS_TO_KPH, 1))

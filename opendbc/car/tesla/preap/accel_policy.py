@@ -4,7 +4,7 @@ import numpy as np
 from opendbc.car.tesla.preap.constants import ACCEL_PREAP_BP, ACCEL_PREAP_PROFILES
 
 # Positive acceleration rise, m/s^3. This state is independent of plan source.
-ACCEL_RISE = {0: 0.60, 1: 0.48, 2: 0.30}
+ACCEL_RISE = {0: 0.85, 1: 0.65, 2: 0.40}
 
 
 def personality_index(personality):
@@ -15,11 +15,11 @@ def positive_accel_rise(speed, personality):
   """Shared added-propulsion comfort rate for planner and final feedback."""
   p = personality_index(personality)
   if p == 2:
-    return float(np.interp(speed, [0.0, 11.176, 15.6464], [0.18, 0.18, 0.30]))
+    return float(np.interp(speed, [0.0, 11.176, 15.6464], [0.35, 0.35, 0.40]))
   if p == 1:
-    # Stronger Standard launch, tapering to original rate by 15 mph.
+    # Stronger Standard city launch, tapering smoothly above 15 mph.
     return float(np.interp(
-      speed, [0.0, 4.4704, 6.7056], [0.45, 0.45, 0.35]))
+      speed, [0.0, 6.7056, 11.176], [0.70, 0.60, 0.50]))
   return ACCEL_RISE.get(p, .4)
 
 
