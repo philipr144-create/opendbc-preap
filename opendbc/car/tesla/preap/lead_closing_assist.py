@@ -42,21 +42,13 @@ def update_nap_settings(updates: dict) -> dict:
   return settings
 
 def read_lead_closing_assist() -> bool:
-  s = get_nap_settings()
-  if 'lead_closing_assist' not in s:
-    update_nap_settings({'lead_closing_assist': True})
-    return True
-  return bool(s.get('lead_closing_assist', True))
+  return bool(get_nap_settings().get('lead_closing_assist', True))
 
 def write_lead_closing_assist(enabled: bool):
   update_nap_settings({'lead_closing_assist': bool(enabled)})
 
 def read_fast_lead_lift() -> bool:
-  s = get_nap_settings()
-  if 'fast_lead_lift' not in s:
-    update_nap_settings({'fast_lead_lift': True})
-    return True
-  return bool(s.get('fast_lead_lift', True))
+  return bool(get_nap_settings().get('fast_lead_lift', True))
 
 def write_fast_lead_lift(enabled: bool):
   update_nap_settings({'fast_lead_lift': bool(enabled)})

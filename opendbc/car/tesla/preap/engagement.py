@@ -257,7 +257,10 @@ class PreAPEngagement:
     # NAP_VOICE_HOLD_V1
     # Auto-update target speed when speed limit changes while driving
     if use_pedal and self.enableLongControl and not self.voice_cruise_hold and not self.model_cruise:
-      limit_mps = self._read_map_limit()
+      if curr_time_ms - getattr(self, '_mpp_read_ms', -1000) >= 100:
+        self._mpp_read_ms = curr_time_ms
+        self._mpp_cached_limit = self._read_map_limit()
+      limit_mps = getattr(self, '_mpp_cached_limit', None)
       if limit_mps is not None and limit_mps != self.last_mpp_limit_mps:
         # Only physical stalk changes create an offset. A capture/resume target
         # must never be compared with a map limit from an earlier session.
@@ -268,7 +271,9 @@ class PreAPEngagement:
     # Consume voice requests after MPP and physical-stalk processing.
     # A physical stalk input in the same frame wins over the request.
     if cruise_buttons == prev_cruise_buttons:
-      self._consume_voice_speed_request(use_pedal, real_brake_pressed)
+      if curr_time_ms - getattr(self, '_voice_req_ms', -1000) >= 100:
+        self._voice_req_ms = curr_time_ms
+        self._consume_voice_speed_request(use_pedal, real_brake_pressed)
 
     if use_pedal:
       self.pedal_speed_kph = self._bounded_target(self.pedal_speed_kph)

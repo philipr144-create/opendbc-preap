@@ -284,7 +284,7 @@ class VirtualDAS:
     pedal_profile = nap_conf.get_pedal_profile_values()
     max_pedal_value = float(interp(v_ego, PEDAL_BP, pedal_profile))
     limited_di = float(clip(pedal_di, PEDAL_DI_MIN, max_pedal_value))
-    neutral_di = float(interp(v_ego, FF_SPEED_BP, NEUTRAL_DI))
+    neutral_di = float(self.ff_model.neutral(v_ego))
     self.pedal_limited = abs(limited_di - pedal_di) > 1e-6
     pedal_di = self._rate_limit(limited_di, prev_pedal_di, fast_lift=fast_lift, neutral_di=neutral_di)
     self.pedal_slew_limited = abs(pedal_di - limited_di) > 1e-6

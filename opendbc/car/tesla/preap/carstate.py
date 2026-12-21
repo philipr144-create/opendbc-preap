@@ -1,3 +1,4 @@
+import os
 import copy
 import math
 import time
@@ -177,9 +178,13 @@ def update_preap(cs, can_parsers):
   # Driver effort alone stays a temporary controller handover, not a rack fault.
   # Error codes 6/7/8/9 = EPAS request validators rejected angle/rate/safety.
   # All indicate the EPAS stopped steering — driver must be notified immediately.
+  cs.epas_eac_status = eac_status
+  cs.epas_eac_error_code = eac_error_code
   epas_rejecting = eac_status == "EAC_INHIBITED" and eac_error_code in (
     "EAC_ERROR_HIGH_ANGLE_REQ", "EAC_ERROR_HIGH_ANGLE_RATE_REQ",
     "EAC_ERROR_HIGH_ANGLE_SAFETY", "EAC_ERROR_HIGH_ANGLE_RATE_SAFETY",
+    "EAR_ERROR_MAX_STEER_DELTA", "EAC_ERROR_HIGH_MMOT_SAFETY",
+    "EAC_ERROR_HIGH_TORSION_SAFETY", "EAC_ERROR_PINION_VEL_DIFF",
   )
   ret.steerFaultTemporary = epas_rejecting
   # Preserve longitudinal engagement; do not treat driver handover as cancel.
@@ -298,16 +303,24 @@ def update_preap(cs, can_parsers):
   ret.pedalLongActive = cs.enableLongControl and nap_conf.use_pedal
 
 
-  # NAP Dashboard: Instant Speed Offset & Trim Override
+  # NAP Dashboard: Instant Speed Offset & Trim Override (cached 1s + mtime)
   try:
-    with open('/data/nap_settings.json') as stream:
-      _sett = __import__('json').load(stream)
-    _off = 5.0 if _sett.get('speed_offset', False) else 0.0
-    _trim = float(_sett.get('speed_trim', 0.0))
-    if not math.isfinite(_trim) or not -5.0 <= _trim <= 5.0:
-      _trim = 0.0
-    ret.cruiseState.speed += ((_off + _trim) * CV.MPH_TO_MS)
-  except:
+    import json as _json, time as _time
+    _now = _time.monotonic()
+    if _now - getattr(cs, '_nap_sett_t', -10.0) >= 1.0:
+      cs._nap_sett_t = _now
+      _st = os.stat('/data/nap_settings.json').st_mtime
+      if _st != getattr(cs, '_nap_sett_mt', None):
+        with open('/data/nap_settings.json') as stream:
+          _sett = _json.load(stream)
+        _off = 5.0 if _sett.get('speed_offset', False) else 0.0
+        _trim = float(_sett.get('speed_trim', 0.0))
+        if not math.isfinite(_trim) or not -5.0 <= _trim <= 5.0:
+          _trim = 0.0
+        cs._nap_sett_delta = (_off + _trim) * CV.MPH_TO_MS
+        cs._nap_sett_mt = _st
+    ret.cruiseState.speed += getattr(cs, '_nap_sett_delta', 0.0)
+  except Exception:
     pass
 
   # Final pedal target boundary, after all map, resume, button and trim writers.

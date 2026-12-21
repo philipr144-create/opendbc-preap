@@ -71,8 +71,7 @@ class PitchGradeAssist:
         from openpilot.common.params import Params
         self.params = Params()
       predictive_grade_toggle = self.params.get_bool("NAPPredictiveGrade")
-      value = int(self.params.get(PARAM_NAME, return_default=True))
-      mode = MODE_NAMES[value] if value in (0, 1, 2) else ("on" if predictive_grade_toggle else "off")
+      mode = "on" if predictive_grade_toggle else "off"
     except (ImportError, AttributeError, TypeError, ValueError, OSError, KeyError):
       mode = "off"
       predictive_grade_toggle = False

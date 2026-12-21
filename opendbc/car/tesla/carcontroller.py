@@ -154,7 +154,7 @@ class CarController(CarControllerBase):
                             get_max_angle_vm(max(CS.out.vEgoRaw, 1.), self.VM, CarControllerParams))
       reachable = np.isfinite(reachable_limit) and abs(CS.out.steeringAngleDeg) <= reachable_limit
     quiet = (reachable and not driver_pulling and hands_on_level < 2
-             and abs(CS.out.steeringTorque) <= min(2., .5*threshold)
+             and abs(CS.out.steeringTorque) <= 0.7 * threshold
              and self.steering_wheel_motion.ready
              and abs(self.steering_wheel_motion.rate) <= normal_rate)
     overriding = self.steering_handover.update(CC.latActive, healthy, driver_pulling, quiet)
@@ -167,25 +167,25 @@ class CarController(CarControllerBase):
     lat_active = CC.latActive and healthy and not overriding
 
     # Preserve turn-exit unwind authority if blinker cancels mid-unwind or
-    # during a mid-turn driver takeover, without altering normal non-blinker cruising.
-    if blinker_on and speed_mph < 25.0 and CC.latActive:
+    # during a mid-turn driver takeover, aligned with controlsd (20/22 mph, 8 deg).
+    if blinker_on and speed_mph <= 20.0 and CC.latActive:
       self.low_speed_turn_exit_timer = 150
-    elif not CC.latActive or speed_mph >= 25.0:
+    elif not CC.latActive or speed_mph >= 22.0:
       self.low_speed_turn_exit_timer = 0
     elif self.low_speed_turn_exit_timer > 0:
       if overriding:
         self.low_speed_turn_exit_timer = 150
       elif (not self.steering_recovery_needed
             and not self.steering_recovery.active
-            and abs(CS.out.steeringAngleDeg) < 15.0
-            and abs(actuators.steeringAngleDeg) < 15.0):
+            and abs(CS.out.steeringAngleDeg) < 8.0
+            and abs(actuators.steeringAngleDeg) < 8.0):
         self.low_speed_turn_exit_timer = 0
       else:
         self.low_speed_turn_exit_timer -= 1
 
     low_speed_turn_profile = (
-      speed_mph < 25.0
-      and (blinker_on or self.low_speed_turn_exit_timer > 0)
+      speed_mph < 22.0
+      and ((blinker_on and speed_mph <= 20.0) or self.low_speed_turn_exit_timer > 0)
     )
 
     city_turn_context = (
@@ -214,21 +214,21 @@ class CarController(CarControllerBase):
       if self.frame % 100 == 0:
         self.low_speed_steering_rate_enabled = self.params.get_bool("NAPLowSpeedSteeringRate")
 
-      if self.low_speed_steering_rate_enabled and speed_mph < 25.0:
+      if self.low_speed_steering_rate_enabled and speed_mph < 22.0:
         speed_fraction = max(
           0.0,
           min(
             1.0,
-            (speed_mph - 5.0) / 20.0,
+            (speed_mph - 5.0) / 17.0,
           ),
         )
 
         if low_speed_turn_profile:
-          # Signaled turn & active unwind: 9 deg/20ms at <=5 mph, tapering to 7 at 25 mph.
+          # Signaled turn & active unwind: 9 deg/20ms at <=5 mph, tapering to 7 at 22 mph.
           low_speed_max_angle_rate = 9.0 - (2.0 * speed_fraction)
         else:
-          # Cruising/curves: 3.20 deg/20ms (160 deg/s) @ 5 mph -> 2.20 deg/20ms (110 deg/s) @ 25 mph
-          low_speed_max_angle_rate = 3.20 - (1.00 * speed_fraction)
+          # Never slow non-blinker low-speed steering below stock MAX_ANGLE_RATE (5 deg/20ms).
+          low_speed_max_angle_rate = CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE
 
         active_rate_limit = low_speed_max_angle_rate
         scaled_limits = replace(
@@ -274,8 +274,50 @@ class CarController(CarControllerBase):
         self.steering_motion.seed(
           self.apply_angle_last,
           (self.apply_angle_last - prev_applied) / self.steering_recovery.dt)
+      # Re-arm pulse: Pre-AP EPAS can latch EAC_INHIBITED (HANDS_ON / TMP_FAULT)
+      # after low-speed driver effort and ignore 0x488 type=1 until it sees type=0.
+      if not hasattr(self, "epas_inhib_frames"):
+        self.epas_inhib_frames = 0
+        self.epas_rearm_frames = 0
+        self.epas_rearm_cooldown = 0
+      if self.epas_rearm_cooldown > 0:
+        self.epas_rearm_cooldown -= 1
+      eac_status = getattr(CS, "epas_eac_status", None)
+      eac_err = getattr(CS, "epas_eac_error_code", None)
+      epas_stuck = (
+        lat_active
+        and eac_status == "EAC_INHIBITED"
+        and eac_err not in (None, "EAC_ERROR_IDLE", "EAC_ERROR_MIN_SPEED", "EAC_ERROR_MAX_SPEED")
+      )
+      if self.epas_rearm_frames > 0:
+        self.epas_rearm_frames -= 1
+        steer_enable = False
+        self.apply_angle_last = CS.out.steeringAngleDeg
+        self.steering_recovery_needed = True
+        self.steering_recovery.reset()
+        self.steering_motion.reset()
+      elif epas_stuck:
+        self.epas_inhib_frames += 1
+        if self.epas_inhib_frames >= 10 and self.epas_rearm_cooldown == 0:
+          self.epas_inhib_frames = 0
+          self.epas_rearm_frames = 4  # 5 total frames (0.10 s) including this one
+          self.epas_rearm_cooldown = 25  # 0.50 s between re-arm pulses
+          steer_enable = False
+          self.apply_angle_last = CS.out.steeringAngleDeg
+          self.steering_recovery_needed = True
+          self.steering_recovery.reset()
+          self.steering_motion.reset()
+        else:
+          steer_enable = lat_active
+      else:
+        self.epas_inhib_frames = 0
+        if not lat_active:
+          self.epas_rearm_frames = 0
+          self.epas_rearm_cooldown = 0
+        steer_enable = lat_active
+
       cntr = (self.frame // 2) % 16
-      can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, lat_active))
+      can_sends.append(self.tesla_can.create_steering_control(cntr, self.apply_angle_last, steer_enable))
       can_sends.append(self.tesla_can.create_epas_control(cntr, 1)) # EPAS must stay powered to avoid shudder
 
     CS.pccEvent = None

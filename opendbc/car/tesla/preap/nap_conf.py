@@ -129,25 +129,45 @@ class NAPConf:
     self._cache[key] = value
     self._save()
 
-  # Params helpers
+  # Params helpers (1s TTL cache to avoid 100Hz disk reads in card/selfdrived)
+
+  def _cache_get(self, key, loader):
+    import time
+    cache = getattr(self, '_param_cache', None)
+    if cache is None:
+      cache = {}
+      self._param_cache = cache
+    now = time.monotonic()
+    entry = cache.get(key)
+    if entry is not None and 0.0 <= now - entry[0] < 1.0:
+      return entry[1]
+    val = loader()
+    cache[key] = (now, val)
+    return val
+
+  def _cache_invalidate(self, key):
+    cache = getattr(self, '_param_cache', None)
+    if cache is not None:
+      cache.pop(key, None)
 
   def _get_param_bool(self, param_key, json_key, default=False):
     if _PARAMS_AVAILABLE:
-      return _params.get_bool(param_key)
+      return self._cache_get(param_key, lambda: _params.get_bool(param_key))
     return self._get(json_key, default)
 
   def _put_param_bool(self, param_key, json_key, value):
+    self._cache_invalidate(param_key)
     if _PARAMS_AVAILABLE:
       _params.put_bool_nonblocking(param_key, bool(value))
     self._put(json_key, bool(value))
 
   def _get_param_float(self, param_key, json_key, default):
     if _PARAMS_AVAILABLE:
-      val = _params.get(param_key, return_default=True)
-      return float(val) if val is not None else default
+      return self._cache_get(param_key, lambda: float(v) if (v := _params.get(param_key, return_default=True)) is not None else default)
     return float(self._get(json_key, default))
 
   def _put_param_float(self, param_key, json_key, value):
+    self._cache_invalidate(param_key)
     if _PARAMS_AVAILABLE:
       _params.put(param_key, float(value))
     self._put(json_key, float(value))
@@ -284,11 +304,7 @@ class NAPConf:
   @property
   def pedal_zero(self):
     """Coast position: calib_zero - 1/factor"""
-    if _PARAMS_AVAILABLE:
-      calib_zero_val = _params.get(NAPParamKeys.PEDAL_CALIB_ZERO, return_default=True)
-      calib_zero = float(calib_zero_val) if calib_zero_val is not None else 0.0
-    else:
-      calib_zero = float(self._get('pedal_calib_zero', 0.0))
+    calib_zero = self._calib_zero_raw()
     factor = self.pedal_factor
     if factor == 0:
       factor = 1.0
@@ -296,6 +312,7 @@ class NAPConf:
 
   @pedal_zero.setter
   def pedal_zero(self, value):
+    self._cache_invalidate(NAPParamKeys.PEDAL_CALIB_ZERO)
     if _PARAMS_AVAILABLE:
       _params.put(NAPParamKeys.PEDAL_CALIB_ZERO, float(value))
     self._put('pedal_calib_zero', float(value))

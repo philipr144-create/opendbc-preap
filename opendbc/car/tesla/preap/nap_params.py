@@ -30,21 +30,16 @@ class NAPParamKeys:
   RADAR_OFFSET = "NAPRadarOffset"
 
   # iBooster / Braking
-  IBOOSTER_ENABLED = "NAPiBoosterEnabled"
-  BRAKE_FACTOR = "NAPBrakeFactor"
 
   # Pre-AP Lateral & Steering Features
   TAP_LANE_CHANGE = "NapTapLaneChange"
   CITY_TURNS = "NAPCityTurns"
-  WIDE_LOW_SPEED_TURNS = "NAPWideLowSpeedTurns"
   LANE_CENTERING = "NAPLaneCentering"
   LANE_CLEARANCE_GUARD = "NAPLaneClearanceGuard"
   LANE_CENTERING_STRENGTH = "NAPLaneCenteringStrength"
   LOW_SPEED_STEERING_RATE = "NAPLowSpeedSteeringRate"
   NAVIGATION_MANEUVERS = "NAPNavigationManeuvers"
   MAP_DRIVING_ASSIST = "NAPMapDrivingAssist"
-  CORNER_ASSIST = "NAPCornerAssist"
-  TURN_PROPULSION_ASSIST = "NAPTurnPropulsionAssist"
   HIGHWAY_EXIT_ASSIST = "NAPHighwayExitAssist"
   PREDICTIVE_GRADE = "NAPPredictiveGrade"
   ANTICIPATORY_SPEED_LIMITS = "NAPAnticipatorySpeedLimits"
@@ -71,19 +66,14 @@ DEFAULTS = {
   NAPParamKeys.RADAR_ENABLED: False,
   NAPParamKeys.RADAR_BEHIND_NOSECONE: False,
   NAPParamKeys.RADAR_OFFSET: 0.0,
-  NAPParamKeys.IBOOSTER_ENABLED: False,
-  NAPParamKeys.BRAKE_FACTOR: 1.0,
-  NAPParamKeys.FORCE_PRE_AP: False,
+  NAPParamKeys.FORCE_PRE_AP: True,
   NAPParamKeys.CITY_TURNS: True,
-  NAPParamKeys.WIDE_LOW_SPEED_TURNS: True,
-  NAPParamKeys.LANE_CENTERING: False,
+  NAPParamKeys.LANE_CENTERING: True,
   NAPParamKeys.LANE_CLEARANCE_GUARD: False,
   NAPParamKeys.LANE_CENTERING_STRENGTH: 1,
   NAPParamKeys.LOW_SPEED_STEERING_RATE: True,
   NAPParamKeys.NAVIGATION_MANEUVERS: True,
   NAPParamKeys.MAP_DRIVING_ASSIST: False,
-  NAPParamKeys.CORNER_ASSIST: True,
-  NAPParamKeys.TURN_PROPULSION_ASSIST: True,
   NAPParamKeys.HIGHWAY_EXIT_ASSIST: True,
   NAPParamKeys.PREDICTIVE_GRADE: True,
   NAPParamKeys.ANTICIPATORY_SPEED_LIMITS: True,
