@@ -340,6 +340,7 @@ class NavigationSignalController:
     self.cleanup_deadline = 0.0
     self.last_raw_time = -math.inf
     self.last_tx_time = -math.inf
+    self._drop_since = None
 
   def _stop(self, now, manual=False):
     old_direction = self.direction
@@ -355,6 +356,7 @@ class NavigationSignalController:
     self.request_identity = None
     self.held_sent = False
     self.last_tx_time = -math.inf
+    self._drop_since = None
 
   def update(self, stalk, cs, *, lateral_active, overriding, existing=(), now=None):
     now = time.monotonic() if now is None else now
@@ -397,9 +399,25 @@ class NavigationSignalController:
       self._stop(now, manual=True)
     elif not requested:
       if self.direction:
-        self._stop(now)
+        # Hold synthetic latched 0x45 blinker across brief <=0.45 s snapshot gaps;
+        # override, disengage, CAN loss, or cancelled maneuver STILL stop in 1 tick!
+        safe_hold = (
+          not overriding
+          and cs.canValid
+          and (lateral_active or stationary)
+          and (maneuver not in self.cancelled_maneuvers)
+        )
+        if safe_hold:
+          if self._drop_since is None:
+            self._drop_since = now
+          if not (0 <= now - self._drop_since <= 0.45):
+            self._stop(now)
+        else:
+          self._stop(now)
     elif self.direction and (requested_direction != self.direction or request_key != self.request_key or identity != self.request_identity):
       self._stop(now)
+    else:
+      self._drop_since = None
 
     if requested and not physical_input and not self.cleanup and not self.direction:
       self.direction = requested_direction

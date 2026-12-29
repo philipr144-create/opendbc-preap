@@ -52,6 +52,7 @@ class PreAPEngagement:
     self.resume_press_ms = 0
     self.resume_prev_gas_pressed = False
     self.model_cruise = False
+    self.auto_speed_limit = True
     self.low_speed_handoff = False
     self.handoff_paused = False
     self.resume_sequence = 0
@@ -59,9 +60,15 @@ class PreAPEngagement:
 
   def set_model_cruise(self, enabled):
     if self.model_cruise != enabled:
-      # Reacquire current map data on return, even if its value is unchanged.
-      self.last_mpp_limit_mps = 0.0
       self.model_cruise = enabled
+
+  def set_auto_speed_limit(self, enabled):
+    enabled = bool(enabled)
+    if self.auto_speed_limit != enabled:
+      if enabled:
+        # Reacquire current map data when turned back on, even if unchanged.
+        self.last_mpp_limit_mps = 0.0
+      self.auto_speed_limit = enabled
 
   def clear_brake_resume(self):
     self.handoff_paused = False
@@ -256,7 +263,7 @@ class PreAPEngagement:
     # MPP remains active, but cannot replace a voice-held manual target.
     # NAP_VOICE_HOLD_V1
     # Auto-update target speed when speed limit changes while driving
-    if use_pedal and self.enableLongControl and not self.voice_cruise_hold and not self.model_cruise:
+    if use_pedal and self.enableLongControl and not self.voice_cruise_hold and self.auto_speed_limit:
       if curr_time_ms - getattr(self, '_mpp_read_ms', -1000) >= 100:
         self._mpp_read_ms = curr_time_ms
         self._mpp_cached_limit = self._read_map_limit()
@@ -478,7 +485,7 @@ class PreAPEngagement:
 
   def _capture_target_speed(self, v_ego, speed_units):
     self.mpp_driver_offset_kph = 0.0
-    limit_mps = None if self.model_cruise else self._read_map_limit()
+    limit_mps = self._read_map_limit() if self.auto_speed_limit else None
     self.last_mpp_limit_mps = limit_mps or 0.0
     if limit_mps is not None:
       return self._bounded_target(round(limit_mps * CV.MS_TO_KPH, 1))

@@ -233,12 +233,14 @@ def update_preap(cs, can_parsers):
   cs.cruise_buttons = int(cp_chassis.vl["STW_ACTN_RQ"]["SpdCtrlLvr_Stat"])
   cs.msg_stw_actn_req = copy.copy(cp_chassis.vl["STW_ACTN_RQ"])
 
-  # Follow distance dial
+  # Follow distance dial (ignore 0 default/mock and 255 SNA; only write on genuine change)
   if _nap_params is not None:
     dtr_dist = int(cp_chassis.vl["STW_ACTN_RQ"]["DTR_Dist_Rq"])
-    if dtr_dist != 255:  # 255 = SNA
+    if dtr_dist not in (0, 255):
       stalk_follow = min((dtr_dist // 33) + 1, 7)
-      if stalk_follow != cs.prev_stalk_follow:
+      if cs.prev_stalk_follow is None:
+        cs.prev_stalk_follow = stalk_follow
+      elif stalk_follow != cs.prev_stalk_follow:
         _nap_params.put(NAPParamKeys.FOLLOW_DISTANCE, stalk_follow)
         cs.prev_stalk_follow = stalk_follow
 

@@ -53,6 +53,12 @@ def read_fast_lead_lift() -> bool:
 def write_fast_lead_lift(enabled: bool):
   update_nap_settings({'fast_lead_lift': bool(enabled)})
 
+def read_auto_speed_limit() -> bool:
+  return bool(get_nap_settings().get('auto_speed_limit', True))
+
+def write_auto_speed_limit(enabled: bool):
+  update_nap_settings({'auto_speed_limit': bool(enabled)})
+
 
 class LeadClosingAssist:
   """Anticipatory regenerative braking cap with dual-lead tracking, hysteresis, and continuity."""
