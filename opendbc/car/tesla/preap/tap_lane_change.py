@@ -140,6 +140,40 @@ def signal_frame(raw, direction):
   return (0x45, bytes(out), 0)
 
 
+def merge_cruise_indicator_frame(msg, direction):
+  """Overlay indicator bits onto a valid cruise-only bus-0 0x45 frame.
+
+  StockCCSpoofer emits cruise-only 0x45 frames (raw[0]&63 != 0, raw[2]&3 == 0).
+  Preserving cruise bits and counter while overlaying TurnIndLvr_Stat prevents
+  stock CC cancel/engage pulses from cancelling synthetic blinker holds.
+  Any existing indicator bit or non-cruise 0x45 sender still fails closed.
+  """
+  if len(msg) != 3 or direction not in (0, 1, 2):
+    return None
+  address, data, bus = msg
+  if address != 0x45 or bus != 0:
+    return None
+  raw = bytes(data)
+  if len(raw) != 8 or crc8(raw[:7]) != raw[7]:
+    return None
+  if not (raw[0] & 63) or (raw[2] & 3):
+    return None
+  out = bytearray(raw)
+  out[2] = (out[2] & 252) | direction
+  out[7] = crc8(out[:7])
+  return (0x45, bytes(out), 0)
+
+
+def _classify_stw_slot(existing):
+  """Return (free_bus, cruise_idx) for existing outgoing 0x45 frames."""
+  stw_indices = [i for i, msg in enumerate(existing) if msg[0] == 0x45]
+  if not stw_indices:
+    return True, None
+  if len(stw_indices) == 1 and merge_cruise_indicator_frame(existing[stw_indices[0]], 0) is not None:
+    return True, stw_indices[0]
+  return False, None
+
+
 class TapController:
   """Car-side owner. Model feedback can accept/finish only the current request."""
 
@@ -272,22 +306,36 @@ class TapController:
     if self.cleanup and now > self.cleanup_deadline:
       self.cleanup.clear()
     sends = []
-    free_bus = not any(msg[0] == 0x45 for msg in existing)
+    free_bus, cruise_idx = _classify_stw_slot(existing)
     if (
       cs.canValid
       and stalk.fresh(now)
       and stalk.direction == 0
       and not stalk.raw[0] & 63
       and free_bus
-      and stalk.time != self.last_raw_time
     ):
-      if self.cleanup:
-        sends.append(signal_frame(stalk.raw, self.cleanup.popleft()))
-      elif self.phase == "active":
-        sends.append(signal_frame(stalk.raw, self.direction))
-        self.held_sent = True
-      if sends:
-        self.last_raw_time = stalk.time
+      out_dir = None
+      is_hold = False
+      if self.cleanup and (cruise_idx is not None or stalk.time != self.last_raw_time):
+        out_dir = self.cleanup.popleft()
+      elif self.phase == "active" and (cruise_idx is not None or stalk.time != self.last_raw_time):
+        out_dir = self.direction
+        is_hold = True
+      if out_dir is not None:
+        if cruise_idx is not None:
+          merged = merge_cruise_indicator_frame(existing[cruise_idx], out_dir)
+          if merged is not None:
+            if isinstance(existing, list):
+              existing[cruise_idx] = merged
+            else:
+              sends.append(merged)
+            if is_hold:
+              self.held_sent = True
+        else:
+          sends.append(signal_frame(stalk.raw, out_dir))
+          if is_hold:
+            self.held_sent = True
+          self.last_raw_time = stalk.time
     if self.phase == "active" and not free_bus:
       self.cancel("higher-priority STW sender has priority", now)
     for msg in (*existing, *sends):
@@ -428,7 +476,8 @@ class NavigationSignalController:
       self.cleanup.clear()
 
     sends = []
-    free_bus = not any(msg[0] == 0x45 for msg in existing)
+    sent_active = False
+    free_bus, cruise_idx = _classify_stw_slot(existing)
     if not free_bus and self.direction:
       self._stop(now)
     if (
@@ -438,19 +487,37 @@ class NavigationSignalController:
       and stalk.raw is not None
       and not stalk.raw[0] & 63
       and free_bus
-      and stalk.time != self.last_raw_time
     ):
-      if self.cleanup:
-        sends.append(signal_frame(stalk.raw, self.cleanup.popleft()))
-      elif self.direction:
-        sends.append(signal_frame(stalk.raw, self.direction))
-        self.held_sent = True
-      if sends:
-        self.last_raw_time = stalk.time
+      out_dir = None
+      is_hold = False
+      if self.cleanup and (cruise_idx is not None or stalk.time != self.last_raw_time):
+        out_dir = self.cleanup.popleft()
+      elif self.direction and (cruise_idx is not None or stalk.time != self.last_raw_time):
+        out_dir = self.direction
+        is_hold = True
+      if out_dir is not None:
+        if cruise_idx is not None:
+          merged = merge_cruise_indicator_frame(existing[cruise_idx], out_dir)
+          if merged is not None:
+            if isinstance(existing, list):
+              existing[cruise_idx] = merged
+            else:
+              sends.append(merged)
+            stalk.remember_tx(merged, now)
+            if is_hold:
+              self.held_sent = True
+              sent_active = True
+        else:
+          frame = signal_frame(stalk.raw, out_dir)
+          sends.append(frame)
+          if is_hold:
+            self.held_sent = True
+            sent_active = True
+          self.last_raw_time = stalk.time
 
     for msg in sends:
       stalk.remember_tx(msg, now)
-    if sends and self.direction:
+    if sent_active:
       self.last_tx_time = now
     blocked = (
       'no fresh model request' if request is None else
@@ -466,7 +533,7 @@ class NavigationSignalController:
     self.status.write(
       {
         "active": bool(self.direction),
-        "sent": bool(sends and self.direction),
+        "sent": bool(sent_active),
         "sent_recent": bool(self.direction and now-self.last_tx_time < .5),
         "held_sent": self.held_sent,
         "block_reason": blocked,
